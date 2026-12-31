@@ -39,7 +39,7 @@ ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=add --chec
 ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=add
 ```
 
-**Between phases**, every machine that connects to these hosts needs to learn the new key. The Ansible control node is handled for you. On other clients:
+**Between phases**, every machine that connects to these hosts needs to learn the new key. **This step is not optional.** A client that still knows only the old ECDSA P-256 key gets the full `REMOTE HOST IDENTIFICATION HAS CHANGED` warning after `retire` (OpenSSH treats the P-384 key as a changed ECDSA key, not a new key type), and anything using strict host key checking, including Ansible run from that machine, stops connecting. The Ansible control node running this playbook is handled for you. On every other client:
 
 ```bash
 ssh -o UpdateHostKeys=yes <host>   # learns the new key on connect
@@ -51,6 +51,14 @@ Recent OpenSSH clients do this automatically (`UpdateHostKeys` is on by default 
 ```bash
 # Phase 2
 ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=retire
+```
+
+If a client missed the step and hits the warning after `retire`, first check that the fingerprint it shows matches `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa384_key.pub` on the server. Then remove the stale entries and reconnect:
+
+```bash
+ssh-keygen -R <host>
+ssh-keygen -R <host-ip>
+ssh <host>   # confirm the fingerprint again before accepting
 ```
 
 Start with one host: `-e hostkey_target=web1`.
