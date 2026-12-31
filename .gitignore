@@ -1,0 +1,5 @@
+inventory.ini
+*.retry
+.vault_pass*
+host_vars/
+group_vars/

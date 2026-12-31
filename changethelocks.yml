@@ -1,0 +1,242 @@
+---
+# Rotate OpenSSH host keys off 256-bit curves (ECDSA P-256, Ed25519) to ECDSA P-384.
+#
+# Two phases, because clients must learn the new key before the old one is removed:
+#
+#   ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=add
+#   # ...let every client learn the new key (see README)...
+#   ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=retire
+#
+# Run with --check --diff first. See README.md for requirements and limitations.
+
+- name: Rotate SSH host keys to ECDSA P-384
+  hosts: "{{ hostkey_target | default('all') }}"
+  become: true
+
+  vars:
+    # add | retire
+    hostkey_phase: add
+    # 384 (default) or 521
+    hostkey_ecdsa_bits: 384
+    # Host key types to keep serving after the retire phase
+    hostkey_retire_keep: [ecdsa, rsa]
+    # Drop-in file that owns all HostKey lines
+    hostkey_dropin: /etc/ssh/sshd_config.d/00-hostkeys.conf
+    # Where existing keys are copied before anything changes
+    hostkey_backup_root: /root/hostkey-backup
+    # Control-node known_hosts to update after the add phase ("" to skip)
+    hostkey_known_hosts: "~/.ssh/known_hosts"
+
+    hostkey_sshd_service: "{{ 'ssh' if ansible_facts.os_family == 'Debian' else 'sshd' }}"
+    hostkey_port: "{{ ansible_port | default(22) | int }}"
+    hostkey_names: "{{ [inventory_hostname, ansible_host | default(inventory_hostname)] | unique }}"
+    hostkey_scan_name: "{{ ansible_host | default(inventory_hostname) }}"
+
+  handlers:
+    - name: Reload sshd
+      ansible.builtin.systemd:
+        name: "{{ hostkey_sshd_service }}"
+        state: reloaded
+
+  tasks:
+    - name: Validate variables
+      ansible.builtin.assert:
+        that:
+          - hostkey_phase in ['add', 'retire']
+          - hostkey_ecdsa_bits | int in [384, 521]
+          - "'ecdsa' in hostkey_retire_keep"
+          - "'ed25519' not in hostkey_retire_keep"
+        fail_msg: "Check hostkey_phase (add|retire), hostkey_ecdsa_bits (384|521) and hostkey_retire_keep"
+
+    - name: Check that sshd_config includes sshd_config.d
+      check_mode: false
+      ansible.builtin.command: grep -Eq '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config
+      changed_when: false
+
+    - name: Look for HostKey lines in other drop-ins
+      check_mode: false
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        grep -lE '^\s*HostKey' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+        | grep -vxF '{{ hostkey_dropin }}' || true
+      args:
+        executable: /bin/bash
+      register: hostkey_stray
+      changed_when: false
+
+    - name: Stop if another drop-in sets HostKey
+      ansible.builtin.fail:
+        msg: "HostKey is also set in {{ hostkey_stray.stdout_lines | join(', ') }}. Remove it there first."
+      when: hostkey_stray.stdout_lines | length > 0
+
+    # ---------------- Phase 1: add the new key, change nothing else ----------------
+    - name: Phase 1 (add)
+      when: hostkey_phase == 'add'
+      block:
+        - name: Read the current ECDSA host key size
+          check_mode: false
+          ansible.builtin.command: ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub
+          register: hostkey_ecdsa_fp
+          changed_when: false
+          failed_when: false
+
+        - name: Replace the ECDSA host key
+          when: hostkey_ecdsa_fp.rc != 0 or not hostkey_ecdsa_fp.stdout.startswith(hostkey_ecdsa_bits | string ~ ' ')
+          block:
+            - name: Back up existing host keys
+              ansible.builtin.shell: |
+                set -e
+                umask 077
+                d={{ hostkey_backup_root }}/$(date +%Y%m%d-%H%M%S)
+                mkdir -p "$d"
+                cp -a /etc/ssh/ssh_host_* "$d"/
+                echo "$d"
+              register: hostkey_backup_dir
+              changed_when: true
+
+            - name: Remove the old ECDSA key pair
+              ansible.builtin.file:
+                path: "{{ item }}"
+                state: absent
+              loop:
+                - /etc/ssh/ssh_host_ecdsa_key
+                - /etc/ssh/ssh_host_ecdsa_key.pub
+
+            - name: Generate the new ECDSA host key
+              ansible.builtin.command: >-
+                ssh-keygen -q -t ecdsa -b {{ hostkey_ecdsa_bits }} -N ''
+                -C 'root@{{ ansible_facts.hostname }}'
+                -f /etc/ssh/ssh_host_ecdsa_key
+              args:
+                creates: /etc/ssh/ssh_host_ecdsa_key
+              notify: Reload sshd
+
+    # ---------------- Phase 2: retire the 256-bit keys ----------------
+    - name: Phase 2 (retire) preflight
+      when: hostkey_phase == 'retire'
+      block:
+        - name: Confirm the host already has the new ECDSA key
+          check_mode: false
+          ansible.builtin.command: ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub
+          register: hostkey_ecdsa_fp
+          changed_when: false
+          failed_when: not hostkey_ecdsa_fp.stdout.startswith(hostkey_ecdsa_bits | string ~ ' ')
+
+        - name: Confirm the control node trusts the new key (otherwise Ansible locks itself out)
+          check_mode: false
+          delegate_to: localhost
+          become: false
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            ssh-keygen -F '{{ hostkey_scan_name if hostkey_port | int == 22 else "[" ~ hostkey_scan_name ~ "]:" ~ hostkey_port }}'
+            | grep -q 'ecdsa-sha2-nistp{{ hostkey_ecdsa_bits }}'
+          args:
+            executable: /bin/bash
+          changed_when: false
+
+
+    - name: Find which host key files exist
+      ansible.builtin.stat:
+        path: "/etc/ssh/ssh_host_{{ item }}_key"
+      loop: [ecdsa, ed25519, rsa]
+      register: hostkey_stat
+
+    # add: serve every existing key (no client sees a change).
+    # retire: serve only the kept types that actually exist on this host.
+    - name: Decide which host keys to serve
+      ansible.builtin.set_fact:
+        hostkey_serve: >-
+          {{ hostkey_stat.results | selectattr('stat.exists') | map(attribute='item')
+             | select('in', hostkey_retire_keep if hostkey_phase == 'retire' else ['ecdsa', 'ed25519', 'rsa'])
+             | list }}
+
+    # ---------------- Both phases: write config, test, roll back on failure ----------------
+    - name: Apply sshd config
+      block:
+        - name: Comment out HostKey lines in the main sshd_config
+          ansible.builtin.replace:
+            path: /etc/ssh/sshd_config
+            regexp: '^(\s*HostKey\s.*)$'
+            replace: '# \1  (managed in {{ hostkey_dropin }})'
+            backup: true
+          register: hostkey_main_cfg
+          notify: Reload sshd
+
+        - name: Write the HostKey drop-in
+          ansible.builtin.copy:
+            dest: "{{ hostkey_dropin }}"
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by changethelocks.yml (phase: {{ hostkey_phase }})
+              {% for k in hostkey_serve %}
+              HostKey /etc/ssh/ssh_host_{{ k }}_key
+              {% endfor %}
+          notify: Reload sshd
+
+        - name: Test the full sshd config
+          check_mode: false
+          ansible.builtin.command: /usr/sbin/sshd -t
+          changed_when: false
+
+      rescue:
+        - name: Restore the main sshd_config
+          ansible.builtin.copy:
+            src: "{{ hostkey_main_cfg.backup_file }}"
+            dest: /etc/ssh/sshd_config
+            remote_src: true
+            mode: preserve
+          when: hostkey_main_cfg is defined and hostkey_main_cfg.backup_file is defined
+
+        - name: Remove the drop-in
+          ansible.builtin.file:
+            path: "{{ hostkey_dropin }}"
+            state: absent
+
+        - name: Fail
+          ansible.builtin.fail:
+            msg: "sshd -t failed on {{ inventory_hostname }}. Config rolled back; sshd was NOT reloaded."
+
+    - name: Reload sshd now if anything changed
+      ansible.builtin.meta: flush_handlers
+
+    # ---------------- After phase 1: teach the control node the new key ----------------
+    - name: Read the new public key from the host
+      when: hostkey_phase == 'add' and hostkey_known_hosts | length > 0
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ecdsa_key.pub
+      register: hostkey_pub
+
+    # Fetched over the already-authenticated session, so no trust-on-first-use keyscan.
+    - name: Add the new key to the control node's known_hosts
+      when: hostkey_phase == 'add' and hostkey_known_hosts | length > 0
+      delegate_to: localhost
+      become: false
+      ansible.builtin.known_hosts:
+        path: "{{ hostkey_known_hosts }}"
+        name: "{{ item if hostkey_port | int == 22 else '[' ~ item ~ ']:' ~ hostkey_port }}"
+        key: "{{ item if hostkey_port | int == 22 else '[' ~ item ~ ']:' ~ hostkey_port }} {{ (hostkey_pub.content | b64decode).split()[0:2] | join(' ') }}"
+      loop: "{{ hostkey_names }}"
+
+    # ---------------- Verify what the live sshd actually offers ----------------
+    - name: Scan the live host keys
+      when: not ansible_check_mode
+      delegate_to: localhost
+      become: false
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        ssh-keyscan -p {{ hostkey_port }} {{ hostkey_scan_name }} 2>/dev/null | ssh-keygen -lf -
+      args:
+        executable: /bin/bash
+      register: hostkey_scan
+      changed_when: false
+
+    - name: Check the result
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - hostkey_scan.stdout is search('^' ~ hostkey_ecdsa_bits ~ ' .*\(ECDSA\)', multiline=True)
+          - hostkey_phase == 'add' or hostkey_scan.stdout is not search('ED25519')
+        success_msg: "{{ hostkey_scan.stdout_lines }}"
+        fail_msg: "Unexpected host keys: {{ hostkey_scan.stdout_lines }}"
