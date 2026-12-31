@@ -1,6 +1,7 @@
 ---
 # Copy to inventory.yml (git-ignored) and edit.
 # 203.0.113.0/24 is a documentation range; replace with your hosts.
+# Any connection setting can be set per host; a host's own value beats the group's.
 
 servers:
   hosts:
@@ -8,8 +9,9 @@ servers:
       ansible_host: 203.0.113.10
     web2:
       ansible_host: 203.0.113.11
+      ansible_user: deploy        # this host logs in as a different user
     bastion:
       ansible_host: 203.0.113.20
       ansible_port: 2222
   vars:
-    ansible_user: admin
+    ansible_user: admin           # default login user for the group

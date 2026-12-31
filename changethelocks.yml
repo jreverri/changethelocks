@@ -310,7 +310,7 @@
             group: root
             mode: "0644"
             content: |
-              # Managed by changethelocks.yml (phase: {{ hostkey_phase }})
+              # Managed by changethelocks.yml. Do not edit; re-run the playbook instead.
               {% for p in hostkey_serve | unique %}
               HostKey {{ p }}
               {% endfor %}

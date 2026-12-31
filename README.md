@@ -81,7 +81,7 @@ Hosts run **one at a time** by default. On each host the playbook checks whether
 BECOME password for web1:
 ```
 
-Hosts with passwordless sudo never prompt, and each host can have a different password. You don't need `-K`. If you'd rather use `-K` (one password for every host), add `-e hostkey_become_prompt=false`.
+Hosts with passwordless sudo never prompt, and each host can have a different password. Login users can differ per host too: set `ansible_user` on the host in your inventory (see `inventory.example.yml`). You don't need `-K`. If you'd rather use `-K` (one password for every host), add `-e hostkey_become_prompt=false`.
 
 For unattended runs (cron, CI) there's no terminal to prompt on, so store each host's password with `ansible-vault` instead. Hosts with a supplied password are never prompted:
 
