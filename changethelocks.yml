@@ -3,9 +3,9 @@
 #
 # Two phases, because clients must learn the new key before the old one is removed:
 #
-#   ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=add
+#   ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=add
 #   # ...let every client learn the new key (see README)...
-#   ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=retire
+#   ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=retire
 #
 # Run with --check --diff first. See README.md for requirements and limitations.
 

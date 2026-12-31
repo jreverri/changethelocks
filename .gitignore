@@ -1,4 +1,4 @@
-inventory.ini
+inventory.yml
 *.retry
 .vault_pass*
 host_vars/

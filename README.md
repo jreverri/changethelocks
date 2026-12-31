@@ -32,11 +32,11 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 ## Usage
 
 ```bash
-cp inventory.example.ini inventory.ini   # edit with your hosts
+cp inventory.example.yml inventory.yml   # edit with your hosts
 
 # Phase 1: dry run, then for real
-ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=add --check --diff
-ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=add
+ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=add --check --diff
+ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=add
 ```
 
 **Between phases**, every machine that connects to these hosts needs to learn the new key. The Ansible control node is handled for you. On other clients:
@@ -50,7 +50,7 @@ Recent OpenSSH clients do this automatically (`UpdateHostKeys` is on by default 
 
 ```bash
 # Phase 2
-ansible-playbook -i inventory.ini changethelocks.yml -e hostkey_phase=retire
+ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=retire
 ```
 
 Start with one host: `-e hostkey_target=web1`.
