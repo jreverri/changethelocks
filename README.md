@@ -27,8 +27,8 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 
 | Target OS | OpenSSH | What was run |
 |---|---|---|
-| Ubuntu 26.04 LTS | 10.2p1 | Full `add` + `retire` (host upgraded in place from 22.04) |
-| Debian 12 (bookworm) | 9.2p1 | Full `add` + `retire` (public cloud VM) |
+| Ubuntu 26.04 LTS | 10.2p1 | Full `add` + `retire` |
+| Debian 12 (bookworm) | 9.2p1 | Full `add` + `retire` |
 | Ubuntu 24.04 LTS | 9.6p1 | Full `add` + `retire` |
 
 Control node: macOS with ansible-core 2.22. Other distros meeting the requirements below should work but haven't been tried. Reports welcome.
