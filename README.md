@@ -30,7 +30,7 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 | Ubuntu 24.04 LTS | 9.6p1 | Full `add` + `retire` |
 | Ubuntu 26.04 LTS | 10.2p1 | Full `add` + `retire` |
 | Debian 12 (bookworm) | 9.2p1 | Full `add` + `retire` |
-| Debian 13 (trixie) | 10.0p2 | `add` (`retire` pending) |
+| Debian 13 (trixie) | 10.0p2 | Full `add` + `retire` |
 
 Control node: macOS with ansible-core 2.22. Other distros meeting the requirements below should work but haven't been tried. Reports welcome.
 
