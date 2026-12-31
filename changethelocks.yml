@@ -12,6 +12,8 @@
 - name: Rotate SSH host keys to ECDSA P-384
   hosts: "{{ hostkey_target | default('all') }}"
   become: true
+  # Only os_family is needed; the minimal subset includes it and skips hardware probing.
+  gather_subset: [min]
 
   vars:
     # add | retire
@@ -85,7 +87,7 @@
       ansible.builtin.shell: >-
         set -o pipefail;
         grep -lE '^\s*HostKey' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
-        | grep -vxF '{{ hostkey_dropin }}' || true
+        | grep -vxF {{ hostkey_dropin | quote }} || true
       args:
         executable: /bin/bash
       register: hostkey_stray
@@ -99,7 +101,7 @@
     # ---------------- Work out where the new key lives ----------------
     - name: Read the sizes of the standard and new ECDSA keys
       check_mode: false
-      ansible.builtin.command: "ssh-keygen -lf {{ item }}.pub"
+      ansible.builtin.command: "ssh-keygen -lf {{ (item ~ '.pub') | quote }}"
       loop:
         - "{{ hostkey_std.ecdsa }}"
         - "{{ hostkey_new_path }}"
@@ -126,7 +128,7 @@
           ansible.builtin.shell: |
             set -e
             umask 077
-            d={{ hostkey_backup_root }}/$(date +%Y%m%d-%H%M%S)
+            d={{ hostkey_backup_root | quote }}/$(date +%Y%m%d-%H%M%S)
             mkdir -p "$d"
             cp -a /etc/ssh/ssh_host_* "$d"/
             echo "$d"
@@ -144,8 +146,8 @@
         - name: Generate the new ECDSA host key
           ansible.builtin.command: >-
             ssh-keygen -q -t ecdsa -b {{ hostkey_ecdsa_bits }} -N ''
-            -C 'root@{{ inventory_hostname }}'
-            -f {{ hostkey_new_path }}
+            -C {{ ('root@' ~ inventory_hostname) | quote }}
+            -f {{ hostkey_new_path | quote }}
           args:
             creates: "{{ hostkey_new_path }}"
           notify: Reload sshd
@@ -295,22 +297,38 @@
         src: "{{ hostkey_target_path }}.pub"
       register: hostkey_pub
 
+    # Read the control node's known_hosts once per run, not once per name per host.
+    # Condition must not depend on per-host results: with run_once, only the first
+    # host evaluates it, and the fact is then shared with every host.
+    - name: Check whether the control node's known_hosts is hashed
+      when: hostkey_phase == 'add' and hostkey_known_hosts | length > 0
+      run_once: true
+      ansible.builtin.set_fact:
+        hostkey_kh_hashed: "{{ '|1|' in (lookup('ansible.builtin.file', hostkey_known_hosts | expanduser, errors='ignore') | default('', true)) }}"
+
     # Fetched over the already-authenticated session, so no trust-on-first-use keyscan.
     # Matches the file's existing style: hashed entries stay hashed.
     - name: Add the new key to the control node's known_hosts
       when: hostkey_pub is not skipped and hostkey_pub.content is defined
       delegate_to: localhost
       become: false
-      vars:
-        hostkey_kh_hashed: "{{ '|1|' in (lookup('ansible.builtin.file', hostkey_known_hosts | expanduser, errors='ignore') | default('', true)) }}"
       ansible.builtin.known_hosts:
         path: "{{ hostkey_known_hosts }}"
-        hash_host: "{{ hostkey_kh_hashed | bool }}"
+        hash_host: "{{ hostkey_kh_hashed | default(false) | bool }}"
         name: "{{ item if hostkey_port | int == 22 else '[' ~ item ~ ']:' ~ hostkey_port }}"
         key: "{{ item if hostkey_port | int == 22 else '[' ~ item ~ ']:' ~ hostkey_port }} {{ (hostkey_pub.content | b64decode).split()[0:2] | join(' ') }}"
       loop: "{{ hostkey_names }}"
 
     # ---------------- Verify what the live sshd actually offers ----------------
+    # The expected fingerprint comes from the key file itself, read over the
+    # authenticated Ansible session. The probe below connects unauthenticated,
+    # so its answer only counts if it matches this.
+    - name: Read the expected fingerprint of the new key
+      when: not ansible_check_mode
+      ansible.builtin.command: "ssh-keygen -lf {{ (hostkey_target_path ~ '.pub') | quote }}"
+      register: hostkey_expected_fp
+      changed_when: false
+
     # ssh-keyscan reports only one ECDSA key even when several curves are served,
     # so probe each host key algorithm directly. No authentication is attempted.
     - name: Probe the live host key algorithms
@@ -319,11 +337,11 @@
       become: false
       ansible.builtin.shell: |
         set -o pipefail
-        for alg in {{ hostkey_alg }} ecdsa-sha2-nistp256 ssh-ed25519; do
+        for alg in {{ hostkey_alg }} ecdsa-sha2-nistp256 ssh-ed25519 rsa-sha2-512; do
           fp=$(ssh -v -o BatchMode=yes -o PreferredAuthentications=none \
                  -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
                  -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
-                 -o HostKeyAlgorithms="$alg" -p {{ hostkey_port }} {{ hostkey_scan_name }} true 2>&1 \
+                 -o HostKeyAlgorithms="$alg" -p {{ hostkey_port | quote }} {{ hostkey_scan_name | quote }} true 2>&1 \
                | sed -n 's/.*Server host key: [^ ]* //p' | head -1)
           echo "$alg ${fp:-none}"
         done
@@ -334,10 +352,17 @@
 
     - name: Check the result
       when: not ansible_check_mode
+      vars:
+        hostkey_expected_line: "{{ hostkey_alg }} {{ hostkey_expected_fp.stdout.split()[1] }}"
       ansible.builtin.assert:
         that:
-          - hostkey_probe.stdout is search(hostkey_alg ~ ' SHA256:')
-          - hostkey_phase == 'add' or hostkey_probe.stdout is search('ecdsa-sha2-nistp256 none')
-          - hostkey_phase == 'add' or hostkey_probe.stdout is search('ssh-ed25519 none')
+          - hostkey_expected_line in hostkey_probe.stdout_lines
+          - hostkey_phase == 'add' or 'ecdsa-sha2-nistp256 none' in hostkey_probe.stdout_lines
+          - hostkey_phase == 'add' or 'ssh-ed25519 none' in hostkey_probe.stdout_lines
+          - hostkey_phase == 'add' or 'rsa' in hostkey_retire_keep or 'rsa-sha2-512 none' in hostkey_probe.stdout_lines
         success_msg: "{{ hostkey_probe.stdout_lines }}"
-        fail_msg: "Unexpected host keys: {{ hostkey_probe.stdout_lines }}"
+        fail_msg: >-
+          Unexpected host keys: {{ hostkey_probe.stdout_lines }}.
+          Expected '{{ hostkey_expected_line }}' (from the key file on the host).
+          A different {{ hostkey_alg }} fingerprint here means something between you
+          and the host answered with another key.

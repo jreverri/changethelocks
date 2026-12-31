@@ -94,6 +94,8 @@ Start with one host: `-e hostkey_target=web1`.
 - RSA and P-384 are no better than Ed25519 against a future quantum computer. The long-term direction is OpenSSH's hybrid post-quantum signature keys. This playbook is a bridge, not the destination.
 - `--check --diff` shows exactly what would change, but the `sshd -t` step in check mode tests the **current** config, not the proposed one. The real run tests the new config before reloading and rolls back if it fails.
 - To roll back, remove the drop-in, uncomment the `HostKey` lines in `sshd_config`, and reload sshd. Nothing in `add` deletes or overwrites an existing key, but a backup of all host keys is kept in the backup directory anyway.
+- **The backups contain private host keys.** Each `add` run that generates a key copies every `/etc/ssh/ssh_host_*` file, private keys included, into a new `hostkey-backup/<timestamp>/` directory (mode 700, owned by root). Nothing cleans these up. Once you've confirmed the host is working after `retire`, delete them: `sudo rm -rf /root/hostkey-backup/<timestamp>`.
+- The final check compares the fingerprint the live server presents with the fingerprint of the key file, read over the authenticated Ansible connection. If they differ, the run fails, because something other than your server answered.
 
 ## License
 
