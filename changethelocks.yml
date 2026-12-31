@@ -153,10 +153,12 @@
     # ---------------- Both phases: write config, test, roll back on failure ----------------
     - name: Apply sshd config
       block:
+        # [ \t] not \s: in multiline mode \s also matches newlines, so a blank line
+        # before HostKey would get commented instead of the HostKey line itself.
         - name: Comment out HostKey lines in the main sshd_config
           ansible.builtin.replace:
             path: /etc/ssh/sshd_config
-            regexp: '^(\s*HostKey\s.*)$'
+            regexp: '^([ \t]*HostKey[ \t].*)$'
             replace: '# \1  (managed in {{ hostkey_dropin }})'
             backup: true
           register: hostkey_main_cfg

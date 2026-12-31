@@ -73,6 +73,7 @@ Start with one host: `-e hostkey_target=web1`.
 - The old Ed25519 key file stays on disk after `retire` (sshd just stops serving it). Some distros regenerate missing host keys at boot, so deleting it would bring it back anyway.
 - FIDO/security-key **user** keys can't be P-384 today (`ecdsa-sk` is fixed to P-256). Out of scope here.
 - RSA and P-384 are no better than Ed25519 against a future quantum computer. The long-term direction is OpenSSH's hybrid post-quantum signature keys. This playbook is a bridge, not the destination.
+- `--check --diff` shows exactly what would change, but the `sshd -t` step in check mode tests the **current** config, not the proposed one. The real run tests the new config before reloading and rolls back if it fails.
 - To roll back, copy the files from the backup directory into `/etc/ssh/`, remove the drop-in, uncomment the `HostKey` lines in `sshd_config`, and reload sshd.
 
 ## License
