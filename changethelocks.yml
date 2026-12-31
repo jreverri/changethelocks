@@ -144,7 +144,7 @@
         - name: Generate the new ECDSA host key
           ansible.builtin.command: >-
             ssh-keygen -q -t ecdsa -b {{ hostkey_ecdsa_bits }} -N ''
-            -C 'root@{{ ansible_facts.hostname }}'
+            -C 'root@{{ inventory_hostname }}'
             -f {{ hostkey_new_path }}
           args:
             creates: "{{ hostkey_new_path }}"
@@ -159,17 +159,34 @@
             that: not (hostkey_generate | bool)
             fail_msg: "No {{ hostkey_ecdsa_bits }}-bit ECDSA host key found. Run the add phase first."
 
-        - name: Confirm the control node trusts the new key (otherwise Ansible locks itself out)
+        # Check every name the add phase wrote (inventory name and ansible_host).
+        # A renamed or mistyped inventory entry otherwise leaves one name on the
+        # old key, and retire turns that into a host-key-changed failure.
+        - name: Check the control node trusts the new key under every name
           check_mode: false
           delegate_to: localhost
           become: false
           ansible.builtin.shell: >-
             set -o pipefail;
-            ssh-keygen -F '{{ hostkey_scan_name if hostkey_port | int == 22 else "[" ~ hostkey_scan_name ~ "]:" ~ hostkey_port }}'
+            ssh-keygen
+            {{ ('-f ' ~ (hostkey_known_hosts | expanduser | quote)) if hostkey_known_hosts | length > 0 else '' }}
+            -F {{ (item if hostkey_port | int == 22 else '[' ~ item ~ ']:' ~ hostkey_port) | quote }}
             | grep -q '{{ hostkey_alg }}'
           args:
             executable: /bin/bash
+          loop: "{{ hostkey_names }}"
+          register: hostkey_trust
           changed_when: false
+          failed_when: false
+
+        - name: Stop if any name is missing the new key (otherwise clients lock out)
+          ansible.builtin.fail:
+            msg: >-
+              The control node's known_hosts has no {{ hostkey_alg }} key for:
+              {{ hostkey_trust.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | join(', ') }}.
+              Re-run the add phase with the correct inventory name, or connect once with
+              'ssh -o UpdateHostKeys=yes <name>', then retry. Nothing was changed.
+          when: hostkey_trust.results | rejectattr('rc', 'equalto', 0) | list | length > 0
 
     # ---------------- Decide what to serve ----------------
     # Ask the running config, not the filesystem: a key file can exist on disk

@@ -23,9 +23,19 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 2. Rewrites the drop-in to serve only the P-384 key, plus RSA unless you drop it. ECDSA P-256 and Ed25519 stop being served.
 3. Tests, reloads, and checks the live host no longer offers ECDSA P-256 or Ed25519.
 
+## Tested on
+
+| Target OS | OpenSSH | What was run |
+|---|---|---|
+| Ubuntu 26.04 LTS | 10.2p1 | Full `add` + `retire` (host upgraded in place from 22.04) |
+| Debian 12 (bookworm) | 9.2p1 | Full `add` + `retire` (public cloud VM) |
+| Ubuntu 24.04 LTS | (not recorded) | `add` dry run (`--check --diff`) |
+
+Control node: macOS with ansible-core 2.22. Other distros meeting the requirements below should work but haven't been tried. Reports welcome.
+
 ## Requirements
 
-- Ansible (ansible-core 2.15+) on the control node, with `ssh-keygen` and `ssh-keyscan`.
+- Ansible (ansible-core 2.15+) on the control node, with `ssh` and `ssh-keygen`.
 - Target hosts running **OpenSSH** with systemd, and an `Include /etc/ssh/sshd_config.d/*.conf` line in `sshd_config` (default on Debian 12+, Ubuntu 22.04+, RHEL/Rocky/Alma 9+, Fedora). Hosts without it stop at the first check, are left unchanged, and get a message explaining the fix. Hosts upgraded in place from older releases often kept a pre-2020 `sshd_config` with no Include line. If that's you, sshd is also ignoring anything you've put in `sshd_config.d/`.
 - Not for Dropbear (common on routers, access points and embedded devices).
 
