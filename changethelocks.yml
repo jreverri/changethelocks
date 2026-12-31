@@ -134,20 +134,44 @@
             executable: /bin/bash
           changed_when: false
 
-
     - name: Find which host key files exist
       ansible.builtin.stat:
         path: "/etc/ssh/ssh_host_{{ item }}_key"
       loop: [ecdsa, ed25519, rsa]
       register: hostkey_stat
 
-    # add: serve every existing key (no client sees a change).
-    # retire: serve only the kept types that actually exist on this host.
+    # Ask the running config, not the filesystem: a key file can exist on disk
+    # without being served (e.g. Ed25519 already retired by hand).
+    - name: Read the host keys sshd currently serves
+      check_mode: false
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: hostkey_effective_cfg
+      changed_when: false
+
+    - name: Extract current HostKey paths
+      ansible.builtin.set_fact:
+        hostkey_current: >-
+          {{ hostkey_effective_cfg.stdout_lines | select('match', '^hostkey ')
+             | map('regex_replace', '^hostkey ', '') | list }}
+
+    - name: Stop if sshd serves host keys from non-standard paths
+      ansible.builtin.assert:
+        that: hostkey_current | reject('match', '^/etc/ssh/ssh_host_(ecdsa|ed25519|rsa)_key$') | list | length == 0
+        fail_msg: >-
+          sshd serves host keys this playbook doesn't manage: {{ hostkey_current
+          | reject('match', '^/etc/ssh/ssh_host_(ecdsa|ed25519|rsa)_key$') | join(', ') }}.
+          Handle this host by hand.
+
+    # add: whatever sshd serves today, plus ECDSA. Never re-enables a retired key.
+    # retire: only the kept types. Both limited to key files that exist.
     - name: Decide which host keys to serve
+      vars:
+        # basename + strip avoids regex backreferences (YAML and Jinja both eat backslashes)
+        hostkey_current_types: "{{ hostkey_current | map('basename') | map('regex_replace', '^ssh_host_|_key$', '') | list }}"
       ansible.builtin.set_fact:
         hostkey_serve: >-
           {{ hostkey_stat.results | selectattr('stat.exists') | map(attribute='item')
-             | select('in', hostkey_retire_keep if hostkey_phase == 'retire' else ['ecdsa', 'ed25519', 'rsa'])
+             | select('in', hostkey_retire_keep if hostkey_phase == 'retire' else (hostkey_current_types + ['ecdsa']))
              | list }}
 
     # ---------------- Both phases: write config, test, roll back on failure ----------------

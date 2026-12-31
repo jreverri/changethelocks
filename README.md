@@ -13,7 +13,7 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 **Phase 1: `add`**
 1. Backs up all host keys to `/root/hostkey-backup/<timestamp>/`.
 2. Replaces `ssh_host_ecdsa_key` with a P-384 key (skips hosts that already have one).
-3. Moves every `HostKey` line into one drop-in (`/etc/ssh/sshd_config.d/00-hostkeys.conf`) that still lists **all** existing keys, so no client sees a change.
+3. Moves every `HostKey` line into one drop-in (`/etc/ssh/sshd_config.d/00-hostkeys.conf`) listing the keys sshd serves **right now** (read from `sshd -T`) plus the new ECDSA key, so no client sees a change. A key that's already been retired, even if its file is still on disk, stays off. Hosts serving keys from non-standard paths are stopped and left for you to handle.
 4. Runs `sshd -t`, then reloads sshd. If the test fails, the config is rolled back and sshd is not reloaded.
 5. Reads the new public key over the authenticated Ansible session and adds it to the control node's `known_hosts` (no trust-on-first-use keyscan).
 6. Scans the live host and checks it now offers the P-384 key.
