@@ -4,7 +4,7 @@ Change the locks on your SSH servers. An Ansible playbook that moves OpenSSH **h
 
 ## Why
 
-In December 2026 several projects moved away from 256-bit curves for long-lived keys. OpenSSH 10.7 changed the default `ssh-keygen` key type from Ed25519 to ECDSA P-384 ([release notes](https://www.openssh.com/releasenotes.html)), and browser root programs announced plans to stop trusting P-256 certificate authority keys. No practical attack on these curves has been published. This playbook is for operators who want to rotate host keys now, without hand-editing every server.
+In December 2026 several projects moved away from 256-bit curves for long-lived keys. OpenSSH 10.7 changed the default `ssh-keygen` key type from Ed25519 to ECDSA P-384 ([release notes](https://www.openssh.org/releasenotes.html)), and browser root programs announced plans to stop trusting P-256 certificate authority keys. No practical attack on these curves has been published. This playbook is for operators who want to rotate host keys now, without hand-editing every server.
 
 It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 
@@ -46,7 +46,7 @@ ssh -o UpdateHostKeys=yes <host>   # learns the new key on connect
 ssh-keygen -F <host> -l            # should list a 384 ... (ECDSA) entry
 ```
 
-Recent OpenSSH clients do this automatically (`UpdateHostKeys` is on by default in most cases), so a normal login is usually enough.
+Recent OpenSSH clients do this automatically (`UpdateHostKeys` is on by default in most cases), so a normal login is usually enough. If a client doesn't pick up the key, check its `known_hosts`. Clients before 10.7 may not learn a new key when the host appears there under more than one name, and 10.7 won't update combined `name1,name2` entries ([release notes](https://www.openssh.org/releasenotes.html)). In either case, remove the old entry with `ssh-keygen -R <host>`, reconnect, and check the fingerprint against `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` on the server.
 
 ```bash
 # Phase 2
