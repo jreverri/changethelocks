@@ -12,8 +12,12 @@
 - name: Rotate SSH host keys to ECDSA P-384
   hosts: "{{ hostkey_target | default('all') }}"
   become: true
-  # Only os_family is needed; the minimal subset includes it and skips hardware probing.
-  gather_subset: [min]
+  # Facts are gathered after the sudo password prompt below (gathering needs sudo).
+  gather_facts: false
+  # One host at a time by default: the per-host password prompt needs it, you see
+  # each host finish before the next starts, and a failure stops the run there.
+  # Set -e hostkey_serial=5 (or a percentage) to run batches in parallel.
+  serial: "{{ hostkey_serial | default(1) }}"
 
   vars:
     # add | retire
@@ -28,6 +32,9 @@
     hostkey_backup_root: /root/hostkey-backup
     # Control-node known_hosts to update after the add phase ("" to skip)
     hostkey_known_hosts: "~/.ssh/known_hosts"
+    # Prompt for each host's sudo password when sudo needs one and none was supplied
+    # (via ansible_become_password in inventory/vault). Set false if you use -K.
+    hostkey_become_prompt: true
 
     hostkey_sshd_service: "{{ 'ssh' if ansible_facts.os_family == 'Debian' else 'sshd' }}"
     hostkey_port: "{{ ansible_port | default(22) | int }}"
@@ -50,6 +57,55 @@
         state: reloaded
 
   tasks:
+    # ---------------- Per-host sudo password, then facts ----------------
+    # -K asks once and uses that password everywhere. This asks per host, only
+    # where sudo actually needs a password, and only if none was supplied.
+    - name: Check whether sudo needs a password on this host
+      when: hostkey_become_prompt | bool
+      become: false
+      check_mode: false
+      ansible.builtin.command: sudo -n true
+      register: hostkey_sudo_check
+      changed_when: false
+      failed_when: false
+
+    - name: Decide whether to prompt for a sudo password
+      ansible.builtin.set_fact:
+        hostkey_need_become_pass: >-
+          {{ (hostkey_become_prompt | bool)
+             and hostkey_sudo_check.rc | default(0) != 0
+             and 'password' in (hostkey_sudo_check.stderr | default(''))
+             and ansible_become_password is not defined
+             and ansible_become_pass is not defined }}
+
+    - name: Ask for this host's sudo password
+      when: hostkey_need_become_pass | bool
+      ansible.builtin.pause:
+        prompt: "BECOME password for {{ inventory_hostname }}"
+        echo: false
+      register: hostkey_become_input
+      no_log: true
+
+    - name: Stop if no password was entered
+      when: hostkey_need_become_pass | bool and (hostkey_become_input.user_input | default('')) | length == 0
+      ansible.builtin.fail:
+        msg: >-
+          sudo on {{ inventory_hostname }} needs a password and none was entered
+          (or there is no terminal, as in cron/CI). Run interactively, or set
+          ansible_become_password for this host in an ansible-vault encrypted
+          host_vars file, or use -K with -e hostkey_become_prompt=false.
+
+    - name: Use the entered password for this host
+      when: hostkey_need_become_pass | bool
+      ansible.builtin.set_fact:
+        ansible_become_password: "{{ hostkey_become_input.user_input }}"
+      no_log: true
+
+    # Only os_family is needed; the minimal subset includes it and skips hardware probing.
+    - name: Gather minimal facts
+      ansible.builtin.setup:
+        gather_subset: [min]
+
     - name: Validate variables
       ansible.builtin.assert:
         that:
@@ -297,9 +353,9 @@
         src: "{{ hostkey_target_path }}.pub"
       register: hostkey_pub
 
-    # Read the control node's known_hosts once per run, not once per name per host.
+    # Read the control node's known_hosts once per batch, not once per name per host.
     # Condition must not depend on per-host results: with run_once, only the first
-    # host evaluates it, and the fact is then shared with every host.
+    # host in the batch evaluates it, and the fact is shared with the batch.
     - name: Check whether the control node's known_hosts is hashed
       when: hostkey_phase == 'add' and hostkey_known_hosts | length > 0
       run_once: true

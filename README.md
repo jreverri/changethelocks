@@ -73,6 +73,26 @@ ssh <host>   # confirm the fingerprint again before accepting
 
 Start with one host: `-e hostkey_target=web1`.
 
+### sudo passwords
+
+Hosts run **one at a time** by default. On each host the playbook checks whether sudo needs a password. If it does, and you haven't supplied one, it asks for that host by name:
+
+```text
+BECOME password for web1:
+```
+
+Hosts with passwordless sudo never prompt, and each host can have a different password. You don't need `-K`. If you'd rather use `-K` (one password for every host), add `-e hostkey_become_prompt=false`.
+
+For unattended runs (cron, CI) there's no terminal to prompt on, so store each host's password with `ansible-vault` instead. Hosts with a supplied password are never prompted:
+
+```bash
+mkdir -p host_vars
+ansible-vault create host_vars/web1.yml   # add: ansible_become_password: <password>
+ansible-playbook -i inventory.yml changethelocks.yml -e hostkey_phase=add --ask-vault-pass
+```
+
+`host_vars/` is git-ignored in this repo. Running one host at a time also means a failed host stops the run before the next one starts. For larger fleets where sudo is passwordless or vaulted, set `-e hostkey_serial=5` (or a percentage like `25%`) to run hosts in parallel batches.
+
 ## Variables
 
 | Variable | Default | Notes |
@@ -84,6 +104,8 @@ Start with one host: `-e hostkey_target=web1`.
 | `hostkey_dropin` | `/etc/ssh/sshd_config.d/00-hostkeys.conf` | File that owns all `HostKey` lines |
 | `hostkey_backup_root` | `/root/hostkey-backup` | Backup location on each host |
 | `hostkey_known_hosts` | `~/.ssh/known_hosts` | Control node file to update in phase 1. Set to `""` to skip |
+| `hostkey_become_prompt` | `true` | Prompt per host for a sudo password when needed and none is supplied. Set `false` when using `-K` |
+| `hostkey_serial` | `1` | Hosts per batch. Prompting works per batch, so keep `1` when hosts need different interactive passwords |
 
 ## Notes and caveats
 
