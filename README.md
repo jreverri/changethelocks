@@ -26,7 +26,7 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 ## Requirements
 
 - Ansible (ansible-core 2.15+) on the control node, with `ssh-keygen` and `ssh-keyscan`.
-- Target hosts running **OpenSSH** with systemd, and an `Include /etc/ssh/sshd_config.d/*.conf` line in `sshd_config` (default on Debian 12+, Ubuntu 22.04+, RHEL/Rocky/Alma 9+, Fedora). Hosts without it fail the first check and are left unchanged.
+- Target hosts running **OpenSSH** with systemd, and an `Include /etc/ssh/sshd_config.d/*.conf` line in `sshd_config` (default on Debian 12+, Ubuntu 22.04+, RHEL/Rocky/Alma 9+, Fedora). Hosts without it stop at the first check, are left unchanged, and get a message explaining the fix. Hosts upgraded in place from older releases often kept a pre-2020 `sshd_config` with no Include line. If that's you, sshd is also ignoring anything you've put in `sshd_config.d/`.
 - Not for Dropbear (common on routers, access points and embedded devices).
 
 ## Usage

@@ -48,10 +48,28 @@
           - "'ed25519' not in hostkey_retire_keep"
         fail_msg: "Check hostkey_phase (add|retire), hostkey_ecdsa_bits (384|521) and hostkey_retire_keep"
 
-    - name: Check that sshd_config includes sshd_config.d
+    # Accepts the absolute form and the relative one (sshd resolves it against /etc/ssh).
+    # Keywords are case-insensitive in sshd_config.
+    - name: Look for an sshd_config.d Include line
       check_mode: false
-      ansible.builtin.command: grep -Eq '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config
+      ansible.builtin.command: >-
+        grep -Eiq '^[[:space:]]*Include[[:space:]]+(/etc/ssh/)?sshd_config\.d/\*\.conf([[:space:]]|$)'
+        /etc/ssh/sshd_config
+      register: hostkey_include
       changed_when: false
+      failed_when: hostkey_include.rc > 1
+
+    - name: Stop if sshd_config doesn't load sshd_config.d
+      ansible.builtin.fail:
+        msg: >-
+          /etc/ssh/sshd_config on {{ inventory_hostname }} has no
+          'Include /etc/ssh/sshd_config.d/*.conf' line, so sshd ignores every drop-in
+          (including any hardening you've put there). This is common on hosts upgraded
+          from older releases that kept an old sshd_config. Fix: add that line as the
+          FIRST line of sshd_config (it must come before any Match block), or on
+          Debian/Ubuntu restore the packaged default from /usr/share/openssh/sshd_config.
+          Then run 'sshd -t', reload sshd, and re-run this playbook. Nothing was changed.
+      when: hostkey_include.rc == 1
 
     - name: Look for HostKey lines in other drop-ins
       check_mode: false
