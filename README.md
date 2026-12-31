@@ -10,18 +10,18 @@ It does **not** touch user keys, `authorized_keys`, or TLS certificates.
 
 ## What it does
 
-**Phase 1: `add`**
+**Phase 1: `add`** (adds a key, removes nothing)
 1. Backs up all host keys to `/root/hostkey-backup/<timestamp>/`.
-2. Replaces `ssh_host_ecdsa_key` with a P-384 key (skips hosts that already have one).
-3. Moves every `HostKey` line into one drop-in (`/etc/ssh/sshd_config.d/00-hostkeys.conf`) listing the keys sshd serves **right now** (read from `sshd -T`) plus the new ECDSA key, so no client sees a change. A key that's already been retired, even if its file is still on disk, stays off. Hosts serving keys from non-standard paths are stopped and left for you to handle.
+2. Generates a P-384 key at `/etc/ssh/ssh_host_ecdsa384_key`, **next to** the existing ECDSA key. Many clients are pinned to the old ECDSA P-256 key (older OpenSSH clients preferred it), so it keeps being served until `retire`. If `ssh_host_ecdsa_key` is already P-384 (for example, you rotated it by hand), that key is used and nothing is generated.
+3. Moves every `HostKey` line into one drop-in (`/etc/ssh/sshd_config.d/00-hostkeys.conf`) listing the keys sshd serves **right now** (read from `sshd -T`) plus the new key, so no client sees a change. A key that's already been retired, even if its file is still on disk, stays off. Hosts serving keys from non-standard paths are stopped and left for you to handle.
 4. Runs `sshd -t`, then reloads sshd. If the test fails, the config is rolled back and sshd is not reloaded.
-5. Reads the new public key over the authenticated Ansible session and adds it to the control node's `known_hosts` (no trust-on-first-use keyscan).
-6. Scans the live host and checks it now offers the P-384 key.
+5. Reads the new public key over the authenticated Ansible session and adds it to the control node's `known_hosts` (no trust-on-first-use keyscan). Hashed `known_hosts` files stay hashed.
+6. Probes the live host and checks it now offers the P-384 key.
 
 **Phase 2: `retire`**
 1. Refuses to run unless the host has the new key **and** the control node already trusts it.
-2. Rewrites the drop-in to serve only the kept key types (default: ECDSA P-384 and RSA).
-3. Tests, reloads, and checks the live host no longer offers Ed25519.
+2. Rewrites the drop-in to serve only the P-384 key, plus RSA unless you drop it. ECDSA P-256 and Ed25519 stop being served.
+3. Tests, reloads, and checks the live host no longer offers ECDSA P-256 or Ed25519.
 
 ## Requirements
 
@@ -46,7 +46,7 @@ ssh -o UpdateHostKeys=yes <host>   # learns the new key on connect
 ssh-keygen -F <host> -l            # should list a 384 ... (ECDSA) entry
 ```
 
-Recent OpenSSH clients do this automatically (`UpdateHostKeys` is on by default in most cases), so a normal login is usually enough. If a client doesn't pick up the key, check its `known_hosts`. Clients before 10.7 may not learn a new key when the host appears there under more than one name, and 10.7 won't update combined `name1,name2` entries ([release notes](https://www.openssh.org/releasenotes.html)). In either case, remove the old entry with `ssh-keygen -R <host>`, reconnect, and check the fingerprint against `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` on the server.
+Recent OpenSSH clients do this automatically (`UpdateHostKeys` is on by default in most cases), so a normal login is usually enough. If a client doesn't pick up the key, check its `known_hosts`. Clients before 10.7 may not learn a new key when the host appears there under more than one name, and 10.7 won't update combined `name1,name2` entries ([release notes](https://www.openssh.org/releasenotes.html)). In either case, remove the old entry with `ssh-keygen -R <host>`, reconnect, and check the fingerprint against `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa384_key.pub` on the server (or `ssh_host_ecdsa_key.pub` if that one was already P-384).
 
 ```bash
 # Phase 2
@@ -62,7 +62,7 @@ Start with one host: `-e hostkey_target=web1`.
 | `hostkey_phase` | `add` | `add` or `retire` |
 | `hostkey_target` | `all` | Host pattern to run against |
 | `hostkey_ecdsa_bits` | `384` | `384` or `521` |
-| `hostkey_retire_keep` | `[ecdsa, rsa]` | Key types served after `retire`. Must include `ecdsa`, must not include `ed25519`. Use `[ecdsa]` to drop RSA too |
+| `hostkey_retire_keep` | `[ecdsa, rsa]` | Key types served after `retire`. `ecdsa` (the new key) is required, `rsa` is optional. Use `[ecdsa]` to drop RSA too |
 | `hostkey_dropin` | `/etc/ssh/sshd_config.d/00-hostkeys.conf` | File that owns all `HostKey` lines |
 | `hostkey_backup_root` | `/root/hostkey-backup` | Backup location on each host |
 | `hostkey_known_hosts` | `~/.ssh/known_hosts` | Control node file to update in phase 1. Set to `""` to skip |
@@ -70,11 +70,12 @@ Start with one host: `-e hostkey_target=web1`.
 ## Notes and caveats
 
 - `HostKey` lines are cumulative across `sshd_config` and its drop-ins, and setting any of them disables sshd's built-in defaults. That's why the playbook comments out `HostKey` lines in the main file and keeps the full list in one drop-in. If another drop-in also sets `HostKey`, the run stops rather than guess.
-- The old Ed25519 key file stays on disk after `retire` (sshd just stops serving it). Some distros regenerate missing host keys at boot, so deleting it would bring it back anyway.
+- The old Ed25519 and ECDSA P-256 key files stay on disk after `retire` (sshd just stops serving them). Some distros regenerate missing host keys at boot, so deleting them would bring them back anyway. The new key stays at `ssh_host_ecdsa384_key` permanently. Clients only see the key, not the filename.
+- To check by hand, don't rely on `ssh-keyscan`: it reports only **one** ECDSA key even when a server offers both P-256 and P-384. Ask for each algorithm instead: `ssh -v -o HostKeyAlgorithms=ecdsa-sha2-nistp384 <host> true 2>&1 | grep 'Server host key'`.
 - FIDO/security-key **user** keys can't be P-384 today (`ecdsa-sk` is fixed to P-256). Out of scope here.
 - RSA and P-384 are no better than Ed25519 against a future quantum computer. The long-term direction is OpenSSH's hybrid post-quantum signature keys. This playbook is a bridge, not the destination.
 - `--check --diff` shows exactly what would change, but the `sshd -t` step in check mode tests the **current** config, not the proposed one. The real run tests the new config before reloading and rolls back if it fails.
-- To roll back, copy the files from the backup directory into `/etc/ssh/`, remove the drop-in, uncomment the `HostKey` lines in `sshd_config`, and reload sshd.
+- To roll back, remove the drop-in, uncomment the `HostKey` lines in `sshd_config`, and reload sshd. Nothing in `add` deletes or overwrites an existing key, but a backup of all host keys is kept in the backup directory anyway.
 
 ## License
 
